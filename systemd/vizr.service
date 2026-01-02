@@ -1,0 +1,14 @@
+[Unit]
+Description=Vizr backend (user service)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/aem/Code/Vizr
+EnvironmentFile=/home/aem/Code/Vizr/.env
+ExecStart=/usr/bin/node /home/aem/Code/Vizr/server/index.js
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

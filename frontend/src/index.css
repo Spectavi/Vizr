@@ -1,0 +1,67 @@
+@import url("https://fonts.googleapis.com/css2?family=DM+Serif+Display&family=Space+Grotesk:wght@400;500;600&display=swap");
+
+:root {
+  font-family: "Space Grotesk", "Segoe UI", sans-serif;
+  line-height: 1.5;
+  font-weight: 400;
+  color: #1c1b19;
+  background-color: #f4efe9;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  --bg: #f4efe9;
+  --bg-accent: radial-gradient(circle at top left, #fef8f0, #efe7dd 55%, #e4dacf);
+  --text: #1c1b19;
+  --muted: #5b5550;
+  --surface: #f7f1ea;
+  --brand: #1c1b19;
+  --accent: #1e9250;
+  --danger: #c74028;
+  --shadow: 0 18px 40px rgba(26, 24, 22, 0.2);
+  --shadow-strong: 0 22px 48px rgba(26, 24, 22, 0.25);
+  --status-up-bg: rgba(30, 146, 80, 0.1);
+  --status-down-bg: rgba(199, 64, 40, 0.12);
+  --status-loading-bg: rgba(91, 85, 80, 0.12);
+  --focus-ring: rgba(30, 146, 80, 0.4);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--bg-accent);
+}
+
+#root {
+  min-height: 100vh;
+}
+
+button {
+  font-family: inherit;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color: #e9e6e2;
+    background-color: #1b1b1a;
+    --bg: #1b1b1a;
+    --bg-accent: radial-gradient(circle at top left, #242322, #1b1b1a 55%, #141413);
+    --text: #e9e6e2;
+    --muted: #b1aaa3;
+    --surface: #242322;
+    --brand: #f0ede9;
+    --accent: #3fd082;
+    --danger: #ff6a4b;
+    --shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
+    --shadow-strong: 0 22px 48px rgba(0, 0, 0, 0.45);
+    --status-up-bg: rgba(63, 208, 130, 0.16);
+    --status-down-bg: rgba(255, 106, 75, 0.16);
+    --status-loading-bg: rgba(177, 170, 163, 0.18);
+    --focus-ring: rgba(63, 208, 130, 0.4);
+  }
+}
