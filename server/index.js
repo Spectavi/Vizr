@@ -10,6 +10,7 @@ const dataRoot = path.join(__dirname, "..", "data");
 const assetsRoot = path.join(dataRoot, "assets");
 const jobsFile = path.join(dataRoot, "jobs.json");
 const runsFile = path.join(dataRoot, "runs.json");
+const settingsFile = path.join(dataRoot, "settings.json");
 
 function ensureDataDirs() {
   fs.mkdirSync(assetsRoot, { recursive: true });
@@ -36,10 +37,15 @@ let jobs = loadJson(jobsFile, []).map((job) => ({
   ...job,
 }));
 let runs = loadJson(runsFile, []);
+let settings = loadJson(settingsFile, { openaiApiKey: "" });
 
 function persist() {
   saveJson(jobsFile, jobs);
   saveJson(runsFile, runs);
+}
+
+function persistSettings() {
+  saveJson(settingsFile, settings);
 }
 
 function nextRunAtFor(schedule, scheduleConfig = {}, fromDate = new Date()) {
@@ -96,6 +102,10 @@ function createRun(job) {
     startedAt,
     endedAt: null,
     exitCode: null,
+    outputType: job.outputType || "document",
+    baseBranch: job.baseBranch || "main",
+    prUrl: null,
+    branchName: null,
     assets: [],
   };
   job.status = "running";
@@ -125,13 +135,14 @@ function writeRunAsset(run, filename, contents) {
 }
 
 function buildCommand(job) {
+  const systemPrompt = buildSystemPrompt(job);
   if (job.agent === "Claude") {
     return {
       command: "claude",
       args: [
         "--dangerously-skip-permission",
         "--system-prompt",
-        job.systemPrompt || "",
+        systemPrompt,
         "-p",
         job.prompt || "",
       ],
@@ -141,7 +152,7 @@ function buildCommand(job) {
   if (job.agent === "Vizr Agent") {
     return null;
   }
-  const combinedPrompt = [job.systemPrompt, job.prompt]
+  const combinedPrompt = [systemPrompt, job.prompt]
     .map((value) => (value || "").trim())
     .filter(Boolean)
     .join("\n\n");
@@ -163,18 +174,87 @@ function escapeShellArg(value) {
 }
 
 function buildUserCommand(job) {
+  const systemPrompt = buildSystemPrompt(job);
   if (job.agent === "Claude") {
-    return `claude --dangerously-skip-permission --system-prompt "${job.systemPrompt || ""}" -p "${job.prompt || ""}"`;
+    return `claude --dangerously-skip-permission --system-prompt "${systemPrompt}" -p "${job.prompt || ""}"`;
   }
   if (job.agent === "Vizr Agent") {
     const model = process.env.OPENAI_MODEL || "gpt-4.1-mini";
     return `vizr-agent --model ${model} (OpenAI Agent SDK)`;
   }
-  const combinedPrompt = [job.systemPrompt, job.prompt]
+  const combinedPrompt = [systemPrompt, job.prompt]
     .map((value) => (value || "").trim())
     .filter(Boolean)
     .join("\n\n");
   return `codex exec "${combinedPrompt}"`;
+}
+
+function buildSystemPrompt(job) {
+  const base = (job.systemPrompt || "").trim();
+  const baseBranch = job.baseBranch || "main";
+  const outputInstruction =
+    job.outputType === "code"
+      ? [
+          "Output format:",
+          `Attempt to create a pull request against ${baseBranch}. If you cannot create a PR, create a new branch off ${baseBranch} and provide the branch name.`,
+          "Respond with either a PR URL wrapped in <VIZR_PR_URL>...</VIZR_PR_URL> or a branch name wrapped in <VIZR_BRANCH>...</VIZR_BRANCH>.",
+        ].join(" ")
+      : [
+          "Output format:",
+          "Respond with markdown wrapped in <VIZR_DOCUMENT>...</VIZR_DOCUMENT>.",
+        ].join(" ");
+  return [base, outputInstruction].filter(Boolean).join("\n\n");
+}
+
+function parseAgentOutput(job, outputText) {
+  if (!outputText) {
+    return { document: "", prUrl: null, branchName: null, raw: "" };
+  }
+  const raw = String(outputText);
+  if (job.outputType === "code") {
+    const match = raw.match(/<VIZR_PR_URL>([\s\S]*?)<\/VIZR_PR_URL>/i);
+    const prUrl = (match ? match[1] : extractFirstUrl(raw) || "").trim();
+    if (prUrl) {
+      return { document: "", prUrl, branchName: null, raw };
+    }
+    const branchName = extractBranchFromText(raw);
+    return { document: "", prUrl: null, branchName: branchName || null, raw };
+  }
+  const match = raw.match(/<VIZR_DOCUMENT>([\s\S]*?)<\/VIZR_DOCUMENT>/i);
+  const document = (match ? match[1] : raw).trim();
+  return { document, prUrl: null, branchName: null, raw };
+}
+
+function extractFirstUrl(text) {
+  if (!text) {
+    return null;
+  }
+  const match = text.match(/https?:\/\/[^\s)]+/);
+  if (!match) {
+    return null;
+  }
+  if (match[0].includes("localhost")) {
+    return null;
+  }
+  return match[0];
+}
+
+function extractBranchFromText(text) {
+  if (!text) {
+    return "";
+  }
+  const matches = [...String(text).matchAll(/<VIZR_BRANCH>([\s\S]*?)<\/VIZR_BRANCH>/gi)];
+  if (!matches.length) {
+    return "";
+  }
+  for (let i = matches.length - 1; i >= 0; i -= 1) {
+    const value = (matches[i][1] || "").trim();
+    const normalized = value.toLowerCase();
+    if (value && normalized !== "..." && normalized !== "n/a") {
+      return value;
+    }
+  }
+  return "";
 }
 
 function finalizeRun(job, run, status, exitCode = null) {
@@ -225,9 +305,13 @@ function finalizeRun(job, run, status, exitCode = null) {
 const activeRuns = new Map();
 
 async function executeVizrAgent(job, run) {
-  const apiKey = process.env.OPENAI_API_KEY;
+  const apiKey = process.env.OPENAI_API_KEY || settings.openaiApiKey;
   if (!apiKey) {
-    writeRunAsset(run, "error.txt", "OPENAI_API_KEY is not set.");
+    writeRunAsset(
+      run,
+      "error.txt",
+      "OpenAI API key is not set in settings or OPENAI_API_KEY."
+    );
     finalizeRun(job, run, "failed", 1);
     return;
   }
@@ -256,14 +340,21 @@ async function executeVizrAgent(job, run) {
     const client = new OpenAIClient({ apiKey });
     const response = await client.responses.create({
       model,
-      instructions: job.systemPrompt || undefined,
+      instructions: buildSystemPrompt(job),
       input: job.prompt || "",
-      tools: [{ type: "code_interpreter" }],
+      tools: [{ type: "code_interpreter" }, { type: "web_search" }],
     });
     const outputText = response.output_text || "";
-    if (outputText) {
-      writeRunAsset(run, "agent_output.txt", outputText);
-    }
+      if (outputText) {
+        const parsed = parseAgentOutput(job, outputText);
+        if (parsed.document) {
+          writeRunAsset(run, "document.md", parsed.document);
+        } else {
+          writeRunAsset(run, "agent_output.txt", parsed.raw);
+        }
+        run.prUrl = parsed.prUrl;
+        run.branchName = parsed.branchName;
+      }
     finalizeRun(job, run, "success", 0);
   } catch (error) {
     writeRunAsset(run, "error.txt", String(error));
@@ -329,6 +420,14 @@ function executeRun(job, run) {
       );
       if (stdout) {
         writeRunAsset(run, "stdout.txt", stdout);
+        const parsed = parseAgentOutput(job, stdout);
+        if (parsed.document) {
+          writeRunAsset(run, "document.md", parsed.document);
+        }
+        if (job.outputType === "code") {
+          run.prUrl = parsed.prUrl;
+          run.branchName = parsed.branchName;
+        }
       }
       if (stderr) {
         writeRunAsset(run, "stderr.txt", stderr);
@@ -446,6 +545,30 @@ function deleteJobData(jobId) {
 
 const routes = [
   { method: "GET", pattern: /^\/health$/, handler: () => ({ ok: true }) },
+  {
+    method: "GET",
+    pattern: /^\/settings\/openai$/,
+    handler: () => ({
+      connected: Boolean(process.env.OPENAI_API_KEY || settings.openaiApiKey),
+    }),
+  },
+  {
+    method: "POST",
+    pattern: /^\/settings\/openai$/,
+    handler: async (req) => {
+      const payload = await readJsonBody(req);
+      if (!payload) {
+        return { status: 400, body: { error: "missing_body" } };
+      }
+      const apiKey = String(payload.apiKey || "").trim();
+      if (!apiKey) {
+        return { status: 400, body: { error: "missing_api_key" } };
+      }
+      settings.openaiApiKey = apiKey;
+      persistSettings();
+      return { status: 200, body: { connected: true } };
+    },
+  },
   { method: "GET", pattern: /^\/jobs$/, handler: () => ({ jobs }) },
   {
     method: "POST",
@@ -463,10 +586,16 @@ const routes = [
         prompt,
         systemPrompt,
         scheduleConfig,
-      } =
-        payload;
+        outputType,
+        baseBranch,
+      } = payload;
+      const resolvedOutputType = outputType || "document";
+      const resolvedBaseBranch = baseBranch || "main";
       if (!name || !agent || !directory || !schedule || !prompt) {
         return { status: 400, body: { error: "missing_fields" } };
+      }
+      if (!["document", "code"].includes(resolvedOutputType)) {
+        return { status: 400, body: { error: "invalid_output_type" } };
       }
       const directoryCheck = isValidDirectoryPath(directory);
       if (!directoryCheck.ok) {
@@ -500,6 +629,8 @@ const routes = [
         scheduleConfig: scheduleConfig || {},
         systemPrompt: systemPrompt || "",
         prompt,
+        outputType: resolvedOutputType,
+        baseBranch: resolvedOutputType === "code" ? resolvedBaseBranch : null,
         createdAt: new Date().toISOString(),
         lastSuccessAt: null,
         nextRunAt,
@@ -548,9 +679,16 @@ const routes = [
         prompt,
         systemPrompt,
         scheduleConfig,
+        outputType,
+        baseBranch,
       } = payload;
+      const resolvedOutputType = outputType || "document";
+      const resolvedBaseBranch = baseBranch || "main";
       if (!name || !agent || !directory || !schedule || !prompt) {
         return { status: 400, body: { error: "missing_fields" } };
+      }
+      if (!["document", "code"].includes(resolvedOutputType)) {
+        return { status: 400, body: { error: "invalid_output_type" } };
       }
       const directoryCheck = isValidDirectoryPath(directory);
       if (!directoryCheck.ok) {
@@ -582,6 +720,8 @@ const routes = [
       job.scheduleConfig = scheduleConfig || {};
       job.systemPrompt = systemPrompt || "";
       job.prompt = prompt;
+      job.outputType = resolvedOutputType;
+      job.baseBranch = resolvedOutputType === "code" ? resolvedBaseBranch : null;
       job.nextRunAt = nextRunAt;
       persist();
       return { status: 200, body: job };

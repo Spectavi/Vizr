@@ -287,6 +287,14 @@
   max-height: 80vh;
 }
 
+.modal-body {
+  display: grid;
+  gap: 1.5rem;
+  max-height: 60vh;
+  overflow: auto;
+  padding-right: 0.5rem;
+}
+
 .history-list {
   display: grid;
   gap: 0.75rem;
@@ -325,6 +333,11 @@
 .history-status--success {
   background: rgba(30, 146, 80, 0.16);
   color: var(--accent);
+}
+
+.history-status--pending {
+  background: rgba(91, 85, 80, 0.16);
+  color: var(--muted);
 }
 
 .history-status--failed {
@@ -404,6 +417,13 @@
   padding: 0.4rem 0.6rem;
   border-radius: 10px;
   font-size: 0.85rem;
+}
+
+.run-command-code {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .asset-row {

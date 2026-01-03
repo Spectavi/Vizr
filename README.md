@@ -17,7 +17,9 @@ Local web app that schedules recurring agent tasks based on a Codex/Claude Code 
 ## Backend overview
 - Node service in `server/index.js` with file-backed storage under `data/`.
 - Assets stored in `data/assets/<jobId>/<runId>/`.
+- OpenAI API key can be saved in `data/settings.json` via the Settings modal.
 - CORS allowlist configured via `CORS_ALLOW_ORIGINS` (comma-separated).
+- Vizr Agent uses OpenAI Responses API with `code_interpreter` and `web_search` tools.
 
 ## systemd user service (Fedora/RHEL-like)
 - Template unit: `systemd/vizr.service`

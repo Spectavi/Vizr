@@ -9,6 +9,7 @@ function App() {
   const [isEditOpen, setIsEditOpen] = useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [isRunOpen, setIsRunOpen] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
@@ -25,7 +26,13 @@ function App() {
   const [runAssets, setRunAssets] = useState([]);
   const [stdoutText, setStdoutText] = useState("");
   const [stderrText, setStderrText] = useState("");
+  const [documentText, setDocumentText] = useState("");
+  const [outputBranch, setOutputBranch] = useState("");
   const [isRunLoading, setIsRunLoading] = useState(false);
+  const [openAiKeyInput, setOpenAiKeyInput] = useState("");
+  const [openAiConnected, setOpenAiConnected] = useState(false);
+  const [openAiError, setOpenAiError] = useState("");
+  const [openAiSaving, setOpenAiSaving] = useState(false);
   const [jobToDelete, setJobToDelete] = useState(null);
   const [jobToEdit, setJobToEdit] = useState(null);
   const [jobToView, setJobToView] = useState(null);
@@ -70,9 +77,31 @@ function App() {
         ""
       );
   }
+
+  function extractBranch(value) {
+    if (!value) {
+      return "";
+    }
+    const matches = [
+      ...String(value).matchAll(/<VIZR_BRANCH>([\s\S]*?)<\/VIZR_BRANCH>/gi),
+    ];
+    if (!matches.length) {
+      return "";
+    }
+    for (let i = matches.length - 1; i >= 0; i -= 1) {
+      const branch = (matches[i][1] || "").trim();
+      const normalized = branch.toLowerCase();
+      if (branch && normalized !== "..." && normalized !== "n/a") {
+        return branch;
+      }
+    }
+    return "";
+  }
   const [jobName, setJobName] = useState("");
   const [agent, setAgent] = useState("Codex");
   const [schedule, setSchedule] = useState("Hourly");
+  const [outputType, setOutputType] = useState("document");
+  const [baseBranch, setBaseBranch] = useState("main");
   const [dailyHour, setDailyHour] = useState("09");
   const [weeklyDay, setWeeklyDay] = useState("Monday");
   const [directory, setDirectory] = useState("");
@@ -125,6 +154,8 @@ function App() {
     setJobName("");
     setAgent("Codex");
     setSchedule("Hourly");
+    setOutputType("document");
+    setBaseBranch("main");
     setDailyHour("09");
     setWeeklyDay("Monday");
     setDirectory("");
@@ -136,6 +167,51 @@ function App() {
   function closeModal() {
     if (!isSaving) {
       setIsModalOpen(false);
+    }
+  }
+
+  function openSettings() {
+    setOpenAiError("");
+    setIsSettingsOpen(true);
+    fetch("http://localhost:42424/settings/openai")
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data) => {
+        if (data && typeof data.connected === "boolean") {
+          setOpenAiConnected(data.connected);
+        }
+      })
+      .catch(() => {});
+  }
+
+  function closeSettings() {
+    setIsSettingsOpen(false);
+  }
+
+  async function saveOpenAiKey() {
+    if (!openAiKeyInput.trim() || openAiSaving) {
+      return;
+    }
+    setOpenAiError("");
+    try {
+      setOpenAiSaving(true);
+      const response = await fetch("http://localhost:42424/settings/openai", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ apiKey: openAiKeyInput.trim() }),
+      });
+      if (!response.ok) {
+        const errorBody = await response.json().catch(() => null);
+        const message =
+          errorBody?.message ||
+          errorBody?.error ||
+          "Failed to save API key.";
+        throw new Error(message);
+      }
+      setOpenAiConnected(true);
+    } catch (error) {
+      setOpenAiError(error.message);
+    } finally {
+      setOpenAiSaving(false);
     }
   }
 
@@ -174,6 +250,8 @@ function App() {
     setJobName(job.name || "");
     setAgent(job.agent || "Codex");
     setSchedule(job.schedule || "Hourly");
+    setOutputType(job.outputType || "document");
+    setBaseBranch(job.baseBranch || "main");
     setDailyHour(
       job.scheduleConfig?.hour !== undefined
         ? String(job.scheduleConfig.hour).padStart(2, "0")
@@ -238,6 +316,8 @@ function App() {
           schedule,
           systemPrompt: systemPrompt.trim(),
           prompt: prompt.trim(),
+          outputType,
+          baseBranch: outputType === "code" ? baseBranch.trim() : null,
           scheduleConfig,
         }),
       });
@@ -317,6 +397,8 @@ function App() {
     setRunAssets([]);
     setStdoutText("");
     setStderrText("");
+    setDocumentText("");
+    setOutputBranch("");
     setIsRunLoading(true);
     setIsRunOpen(true);
     try {
@@ -334,20 +416,37 @@ function App() {
       const assets = assetsData.assets || [];
       const stdoutAsset = assets.find((asset) => asset.filename === "stdout.txt");
       const stderrAsset = assets.find((asset) => asset.filename === "stderr.txt");
+      const documentAsset = assets.find(
+        (asset) => asset.filename === "document.md"
+      );
+      const agentOutputAsset = assets.find(
+        (asset) => asset.filename === "agent_output.txt"
+      );
       const otherAssets = assets.filter(
         (asset) =>
-          asset.filename !== "stdout.txt" && asset.filename !== "stderr.txt"
+          asset.filename !== "stdout.txt" &&
+          asset.filename !== "stderr.txt" &&
+          asset.filename !== "document.md" &&
+          asset.filename !== "agent_output.txt"
       );
 
       setRunDetails(runData.run || null);
       setRunAssets(otherAssets);
+
+      let branchFound = "";
 
       if (stdoutAsset) {
         const stdoutResponse = await fetch(
           `http://localhost:42424/jobs/${jobToView.id}/runs/${runId}/assets/${stdoutAsset.id}/download`
         );
         if (stdoutResponse.ok) {
-          setStdoutText(stripAnsi(await stdoutResponse.text()));
+          const stdoutContent = stripAnsi(await stdoutResponse.text());
+          setStdoutText(stdoutContent);
+          const branch = extractBranch(stdoutContent);
+          if (branch) {
+            branchFound = branch;
+            setOutputBranch(branch);
+          }
         }
       }
 
@@ -356,7 +455,48 @@ function App() {
           `http://localhost:42424/jobs/${jobToView.id}/runs/${runId}/assets/${stderrAsset.id}/download`
         );
         if (stderrResponse.ok) {
-          setStderrText(stripAnsi(await stderrResponse.text()));
+          const stderrContent = stripAnsi(await stderrResponse.text());
+          setStderrText(stderrContent);
+          if (!branchFound) {
+            const branch = extractBranch(stderrContent);
+            if (branch) {
+              branchFound = branch;
+              setOutputBranch(branch);
+            }
+          }
+        }
+      }
+
+      if (documentAsset) {
+        const documentResponse = await fetch(
+          `http://localhost:42424/jobs/${jobToView.id}/runs/${runId}/assets/${documentAsset.id}/download`
+        );
+        if (documentResponse.ok) {
+          const documentContent = await documentResponse.text();
+          setDocumentText(documentContent);
+          if (!branchFound) {
+            const branch = extractBranch(documentContent);
+            if (branch) {
+              branchFound = branch;
+              setOutputBranch(branch);
+            }
+          }
+        }
+      }
+
+      if (agentOutputAsset) {
+        const agentResponse = await fetch(
+          `http://localhost:42424/jobs/${jobToView.id}/runs/${runId}/assets/${agentOutputAsset.id}/download`
+        );
+        if (agentResponse.ok) {
+          const agentContent = await agentResponse.text();
+          if (!branchFound) {
+            const branch = extractBranch(agentContent);
+            if (branch) {
+              branchFound = branch;
+              setOutputBranch(branch);
+            }
+          }
         }
       }
     } catch (error) {
@@ -372,6 +512,8 @@ function App() {
     setRunAssets([]);
     setStdoutText("");
     setStderrText("");
+    setDocumentText("");
+    setOutputBranch("");
     setIsRunLoading(false);
   }
 
@@ -437,6 +579,8 @@ function App() {
             schedule,
             systemPrompt: systemPrompt.trim(),
             prompt: prompt.trim(),
+            outputType,
+            baseBranch: outputType === "code" ? baseBranch.trim() : null,
             scheduleConfig,
           }),
         }
@@ -525,6 +669,9 @@ function App() {
                 : "service not running"}
             </span>
           </div>
+          <button className="secondary-button" type="button" onClick={openSettings}>
+            Settings
+          </button>
           {jobs && jobs.length > 0 ? (
             <button className="secondary-button" type="button" onClick={openModal}>
               + Create Job
@@ -723,6 +870,29 @@ function App() {
                 </select>
               </label>
 
+              <label className="form-field">
+                <span>Output</span>
+                <select
+                  value={outputType}
+                  onChange={(event) => setOutputType(event.target.value)}
+                >
+                  <option value="document">Document</option>
+                  <option value="code">Code (PR)</option>
+                </select>
+              </label>
+
+              {outputType === "code" ? (
+                <label className="form-field">
+                  <span>Base branch</span>
+                  <input
+                    type="text"
+                    value={baseBranch}
+                    onChange={(event) => setBaseBranch(event.target.value)}
+                    placeholder="main"
+                  />
+                </label>
+              ) : null}
+
               {schedule === "Daily" ? (
                 <label className="form-field">
                   <span>Run hour</span>
@@ -853,10 +1023,16 @@ function App() {
                       className={`history-status ${
                         run.status === "success"
                           ? "history-status--success"
+                          : run.status === "running" || run.status === "stopping"
+                          ? "history-status--pending"
                           : "history-status--failed"
                       }`}
                     >
-                      {run.status === "success" ? "✓" : "✕"}
+                      {run.status === "success"
+                        ? "✓"
+                        : run.status === "running" || run.status === "stopping"
+                        ? "…"
+                        : "✕"}
                     </div>
                     <div className="history-details">
                       <div className="history-time">
@@ -865,6 +1041,8 @@ function App() {
                       <div className="history-meta">
                         {run.status === "success"
                           ? "Success"
+                          : run.status === "running" || run.status === "stopping"
+                          ? "Running"
                           : `Failed${run.exitCode !== null ? ` (exit ${run.exitCode})` : ""}`}
                       </div>
                     </div>
@@ -903,98 +1081,158 @@ function App() {
                 ×
               </button>
             </div>
-            <div className="run-title">
-              <h2>Run Details</h2>
-              <p>{jobToView.name}</p>
-            </div>
-            {runDetailsError ? (
-              <div className="form-error">{runDetailsError}</div>
-            ) : null}
-            {isRunLoading ? (
-              <div className="history-empty">
-                <span className="spinner" aria-hidden="true" /> Loading run data...
+            <div className="modal-body">
+              <div className="run-title">
+                <h2>Run Details</h2>
+                <p>{jobToView.name}</p>
               </div>
-            ) : null}
-            {runDetails ? (
-              <div className="run-meta">
-                <div>
-                  <span>Run ID</span>
-                  <strong>{runDetails.id}</strong>
+              {runDetailsError ? (
+                <div className="form-error">{runDetailsError}</div>
+              ) : null}
+              {isRunLoading ? (
+                <div className="history-empty">
+                  <span className="spinner" aria-hidden="true" /> Loading run
+                  data...
                 </div>
-                <div>
-                  <span>Status</span>
-                  <strong>{runDetails.status}</strong>
-                </div>
-                <div>
-                  <span>Started</span>
-                  <strong>{formatTimestamp(runDetails.startedAt)}</strong>
-                </div>
-                <div>
-                  <span>Ended</span>
-                  <strong>
-                    {runDetails.endedAt
-                      ? formatTimestamp(runDetails.endedAt)
-                      : "In progress"}
-                  </strong>
-                </div>
-                <div>
-                  <span>Exit code</span>
-                  <strong>
-                    {runDetails.exitCode !== null ? runDetails.exitCode : "N/A"}
-                  </strong>
-                </div>
-                <div className="run-command">
-                  <span>Command</span>
-                  <div className="run-command-row">
-                    <code>
-                      {runDetails.userCommand ||
-                        runDetails.commandLine ||
-                        runDetails.command ||
-                        "Unknown"}
-                    </code>
-                    <button
-                      className="secondary-button"
-                      type="button"
-                      onClick={copyRunCommand}
-                    >
-                      Copy
-                    </button>
+              ) : null}
+              {runDetails ? (
+                <div className="run-meta">
+                  <div>
+                    <span>Run ID</span>
+                    <strong>{runDetails.id}</strong>
+                  </div>
+                  <div>
+                    <span>Status</span>
+                    <strong>{runDetails.status}</strong>
+                  </div>
+                  <div>
+                    <span>Started</span>
+                    <strong>{formatTimestamp(runDetails.startedAt)}</strong>
+                  </div>
+                  <div>
+                    <span>Ended</span>
+                    <strong>
+                      {runDetails.endedAt
+                        ? formatTimestamp(runDetails.endedAt)
+                        : "In progress"}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>Exit code</span>
+                    <strong>
+                      {runDetails.exitCode !== null ? runDetails.exitCode : "N/A"}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>Output type</span>
+                    <strong>{runDetails.outputType || "document"}</strong>
+                  </div>
+                  {runDetails.outputType === "code" ? (
+                    <div>
+                      <span>Base branch</span>
+                      <strong>{runDetails.baseBranch || "main"}</strong>
+                    </div>
+                  ) : null}
+                  {runDetails.outputType === "code" ? (
+                    <div>
+                      <span>Output branch</span>
+                      <strong>
+                        {runDetails.branchName || outputBranch || "N/A"}
+                      </strong>
+                    </div>
+                  ) : null}
+                  {runDetails.outputType === "code" ? (
+                    <div className="run-command">
+                      <span>Pull request</span>
+                      {runDetails.prUrl ? (
+                        <div className="run-command-row">
+                          <a
+                            href={runDetails.prUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            {runDetails.prUrl}
+                          </a>
+                        </div>
+                      ) : (
+                        <strong>N/A</strong>
+                      )}
+                    </div>
+                  ) : null}
+                  {runDetails.outputType === "code" && !runDetails.prUrl ? (
+                    <div className="run-command">
+                      <span>Branch</span>
+                      {runDetails.branchName ? (
+                        <strong>{runDetails.branchName}</strong>
+                      ) : (
+                        <strong>No branch provided.</strong>
+                      )}
+                    </div>
+                  ) : null}
+                  <div className="run-command">
+                    <span>Command</span>
+                    <div className="run-command-row">
+                      <code className="run-command-code">
+                        {runDetails.userCommand ||
+                          runDetails.commandLine ||
+                          runDetails.command ||
+                          "Unknown"}
+                      </code>
+                      <button
+                        className="secondary-button"
+                        type="button"
+                        onClick={copyRunCommand}
+                      >
+                        Copy
+                      </button>
+                    </div>
                   </div>
                 </div>
-              </div>
-            ) : (
-              <div className="history-empty">Loading run metadata...</div>
-            )}
-            <div className="run-output">
-              <div className="run-output-section">
-                <div className="run-output-title">Stderr</div>
-                <div className="run-output-scroll" ref={stderrRef}>
-                  {stderrText || "No stderr output."}
-                </div>
-              </div>
-              <div className="run-output-section">
-                <div className="run-output-title">Stdout</div>
-                <div className="run-output-scroll" ref={stdoutRef}>
-                  {stdoutText || "No stdout output."}
-                </div>
-              </div>
-            </div>
-            <div className="history-list">
-              {runAssets.length === 0 ? (
-                <div className="history-empty">No additional assets.</div>
               ) : (
-                runAssets.map((asset) => (
-                  <button
-                    key={asset.id}
-                    className="asset-row"
-                    type="button"
-                    onClick={() => openAsset(asset)}
-                  >
-                    <span>{asset.filename}</span>
-                    <span className="asset-meta">{asset.type}</span>
-                  </button>
-                ))
+                <div className="history-empty">Loading run metadata...</div>
               )}
+              {runDetails?.outputType === "document" ? (
+                <div className="run-output">
+                  <div className="run-output-section">
+                    <div className="run-output-title">Document</div>
+                    <div className="run-output-scroll" ref={stdoutRef}>
+                      {documentText || "No document output."}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="run-output">
+                  <div className="run-output-section">
+                    <div className="run-output-title">Stderr</div>
+                    <div className="run-output-scroll" ref={stderrRef}>
+                      {stderrText || "No stderr output."}
+                    </div>
+                  </div>
+                  <div className="run-output-section">
+                    <div className="run-output-title">Stdout</div>
+                    <div className="run-output-scroll" ref={stdoutRef}>
+                      {stdoutText || "No stdout output."}
+                    </div>
+                  </div>
+                </div>
+              )}
+              <div className="history-list">
+                {runAssets.length === 0 ? (
+                  <div className="history-empty">No additional assets.</div>
+                ) : (
+                  runAssets.map((asset) => (
+                    <button
+                      key={asset.id}
+                      className="asset-row"
+                      type="button"
+                      onClick={() => openAsset(asset)}
+                    >
+                      <span>{asset.filename}</span>
+                      <span className="asset-meta">{asset.type}</span>
+                    </button>
+                  ))
+                )}
+              </div>
             </div>
             <div className="modal-actions">
               <button className="secondary-button" type="button" onClick={closeRunDetails}>
@@ -1056,6 +1294,29 @@ function App() {
                   <option value="Weekly">Weekly</option>
                 </select>
               </label>
+
+              <label className="form-field">
+                <span>Output</span>
+                <select
+                  value={outputType}
+                  onChange={(event) => setOutputType(event.target.value)}
+                >
+                  <option value="document">Document</option>
+                  <option value="code">Code (PR)</option>
+                </select>
+              </label>
+
+              {outputType === "code" ? (
+                <label className="form-field">
+                  <span>Base branch</span>
+                  <input
+                    type="text"
+                    value={baseBranch}
+                    onChange={(event) => setBaseBranch(event.target.value)}
+                    placeholder="main"
+                  />
+                </label>
+              ) : null}
 
               {schedule === "Daily" ? (
                 <label className="form-field">
@@ -1150,6 +1411,73 @@ function App() {
               </button>
             </div>
           </form>
+        </div>
+      ) : null}
+      {isSettingsOpen ? (
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <div className="modal">
+            <div className="modal-header">
+              <div>
+                <h2>Settings</h2>
+                <p>Configure OpenAI access for Vizr Agent.</p>
+              </div>
+              <button
+                className="ghost-button"
+                type="button"
+                onClick={closeSettings}
+                aria-label="Close modal"
+              >
+                ×
+              </button>
+            </div>
+            <div
+              className={`status ${
+                openAiConnected ? "status--up" : "status--down"
+              }`}
+            >
+              <span
+                className={`status-icon ${
+                  openAiConnected ? "status-icon--up" : "status-icon--down"
+                }`}
+                aria-hidden="true"
+              />
+              <span className="status-text">
+                {openAiConnected ? "Connected to OpenAI" : "Not connected"}
+              </span>
+            </div>
+            <div className="form-grid">
+              <label className="form-field form-field--wide">
+                <span>OpenAI API key</span>
+                <input
+                  type="password"
+                  value={openAiKeyInput}
+                  onChange={(event) => setOpenAiKeyInput(event.target.value)}
+                  placeholder="sk-..."
+                />
+                <span className="field-hint">
+                  Saved to the backend settings file (not synced elsewhere).
+                </span>
+              </label>
+            </div>
+            {openAiError ? <div className="form-error">{openAiError}</div> : null}
+            <div className="modal-actions">
+              <button
+                className="secondary-button"
+                type="button"
+                onClick={closeSettings}
+              >
+                Close
+              </button>
+              <button
+                className="primary-button"
+                type="button"
+                onClick={saveOpenAiKey}
+                disabled={openAiSaving}
+              >
+                {openAiSaving ? "Saving..." : "Save"}
+              </button>
+            </div>
+          </div>
         </div>
       ) : null}
       {isDeleteOpen && jobToDelete ? (
